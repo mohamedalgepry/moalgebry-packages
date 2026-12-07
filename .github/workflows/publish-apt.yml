@@ -48,7 +48,7 @@ jobs:
           set -euo pipefail
           apkg --version
           dirs="$PACKAGES"
-          if [ -z "$dirs" ]; then dirs=$(for d in */; do ls "$d"*.aosproj >/dev/null 2>&1 && echo "${d%/}"; done); fi
+          if [ -z "$dirs" ]; then dirs=$(find . -maxdepth 2 -name "*.aosproj" -printf "%h\n" | sed "s|^\./||" | sort -u); fi
           for d in $dirs; do
             echo "::group::build $d"
             (cd "$d" && apkg build --all)
