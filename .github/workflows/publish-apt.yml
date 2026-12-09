@@ -8,16 +8,20 @@ on:
         required: false
         default: ""
       suite:
-        description: "Suite to publish"
+        description: "Ubuntu suite to publish (apkg suite will be <suite>-addon)"
         required: false
         default: "resolute"
       dry_run:
         description: "Build and sign only, do not upload"
         type: boolean
         default: true
+      allow_failures:
+        description: "Publish even if some packages fail to build"
+        type: boolean
+        default: false
 
 permissions:
-  contents: write        # needed to create the release and upload assets
+  contents: write
 
 concurrency:
   group: apt-publish
@@ -37,23 +41,57 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y gettext build-essential dpkg-dev gnupg gzip
+          sudo apt-get install -y gettext build-essential pkg-config patch sassc curl wget unzip \
+            libglib2.0-bin python3 git dpkg-dev gnupg gzip \
+            libgtk-4-dev libadwaita-1-dev libglib2.0-dev libdbus-1-dev libudev-dev libssl-dev
           dotnet tool install -g aiursoft.apkg.client --version 10.0.70 --add-source https://api.nuget.org/v3/index.json
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
 
-      - name: Build packages
+      - name: Show apkg options
+        run: |
+          apkg --version
+          apkg build --help || true
+
+      - name: Build packages (one failure does not stop the others)
         env:
           PACKAGES: ${{ inputs.packages }}
+          SUITE: ${{ inputs.suite }}
+          ALLOW_FAILURES: ${{ inputs.allow_failures }}
         run: |
-          set -euo pipefail
-          apkg --version
+          set +e
+          mkdir -p logs; : > failed.txt; : > built.txt
           dirs="$PACKAGES"
           if [ -z "$dirs" ]; then dirs=$(find . -maxdepth 2 -name "*.aosproj" -printf "%h\n" | sed "s|^\./||" | sort -u); fi
           for d in $dirs; do
             echo "::group::build $d"
-            (cd "$d" && apkg build --all)
+            (cd "$d" && apkg build --distro anduinos --suite "${SUITE}-addon" --arch amd64) > "logs/$d.log" 2>&1
+            rc=$?
+            tail -n 15 "logs/$d.log"
+            if [ $rc -ne 0 ]; then echo "$d" >> failed.txt; echo "::error::build failed: $d"; else echo "$d" >> built.txt; fi
             echo "::endgroup::"
           done
+          {
+            echo "### Build summary"
+            echo "built: $(wc -l < built.txt)   failed: $(wc -l < failed.txt)"
+            if [ -s failed.txt ]; then
+              echo; echo "#### Failed packages (first error lines)"
+              while read -r d; do
+                echo "- **$d**"; echo '```'
+                grep -E -i "unhandled exception|error|not found|failed|cannot|No such" "logs/$d.log" | head -n 4 | cut -c1-300
+                echo '```'
+              done < failed.txt
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat failed.txt
+          if [ -s failed.txt ] && [ "$ALLOW_FAILURES" != "true" ]; then exit 1; fi
+          exit 0
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: logs
 
       - name: Collect .deb files for the suite
         env:
